@@ -1,0 +1,524 @@
+{
+  "name": "AGR - Main Scheduler",
+  "nodes": [
+    {
+      "id": "6de2a52b-9d86-465a-b5e6-938f353759eb",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [
+        250,
+        200
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/30 * * * *"
+            }
+          ]
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "faef4d44-6dfa-4119-a82f-e017ad5c19ac",
+      "name": "Read Config",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        250,
+        380
+      ],
+      "parameters": {
+        "command": "/usr/local/bin/agr-config"
+      },
+      "notes": ""
+    },
+    {
+      "id": "65b4ca58-d1bf-49a9-9994-c5c45c48a80a",
+      "name": "Parse Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        250,
+        560
+      ],
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.stdout;\nif (!raw) throw new Error(\"No config output\");\nconst c = JSON.parse(raw);\nreturn [{\n  json: {\n    business_name: c.business.name,\n    google_place_id: c.business.google_place_id,\n    review_link: 'https://search.google.com/local/writereview?placeid=' + c.business.google_place_id,\n    sheet_id: c.client_source.google_sheets.sheet_id,\n    clients_tab: c.client_source.google_sheets.clients_tab,\n    state_tab: c.client_source.google_sheets.state_tab,\n    twilio_from: c.messaging.default_channel === 'whatsapp'\n      ? c.messaging.twilio.whatsapp_from : c.messaging.twilio.from_number,\n    default_channel: c.messaging.default_channel,\n    messages: c.messages,\n    timing: c.timing,\n    keywords: c.keywords,\n    advanced: c.advanced,\n  }\n}];"
+      },
+      "notes": ""
+    },
+    {
+      "id": "bb447dc3-8bc1-4e39-a6ef-0ff0397a8388",
+      "name": "Get Clients",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 1,
+      "position": [
+        100,
+        740
+      ],
+      "parameters": {
+        "operation": "get",
+        "sheetId": "={{$json.sheet_id}}",
+        "range": "={{$json.clients_tab}}",
+        "options": {
+          "returnAll": true
+        }
+      },
+      "notes": "",
+      "credentials": {
+        "googleSheets": "Google Sheets Account"
+      }
+    },
+    {
+      "id": "f46206f7-1639-4d44-8dae-b5556c0fd705",
+      "name": "Get State",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 1,
+      "position": [
+        500,
+        740
+      ],
+      "parameters": {
+        "operation": "get",
+        "sheetId": "={{ $node['Parse Config'].json.sheet_id }}",
+        "range": "={{ $node['Parse Config'].json.state_tab }}",
+        "options": {
+          "returnAll": true
+        }
+      },
+      "notes": "",
+      "credentials": {
+        "googleSheets": "Google Sheets Account"
+      }
+    },
+    {
+      "id": "243eb9dd-bdcb-455f-8981-69fe2520e2d2",
+      "name": "Merge Clients & State",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [
+        300,
+        920
+      ],
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "field",
+        "fieldName": {
+          "field1": "phone"
+        },
+        "outputType": "both",
+        "options": {}
+      },
+      "notes": "Left join: clients left, state right. Phone field is the key."
+    },
+    {
+      "id": "34f82a20-d23a-418e-9809-7d38888c1867",
+      "name": "Route by Action",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        300,
+        1100
+      ],
+      "parameters": {
+        "jsCode": "// Determine action for each merged client\nconst config = $node['Parse Config'].json;\nconst items = $input.all();\n\nreturn items.map(item => {\n  const c = item.json;\n  const phone = c.phone || c.Phone || c.PHONE;\n  if (!phone) return { json: { ...c, action: 'skip' } };\n\n  const name = c.name || c.Name || c.NAME || 'there';\n  const status = (c.status || 'new').toLowerCase();\n  const now = new Date();\n  const greetDelay = parseDur(config.timing.greeting_to_request || '1h');\n  const followDelay = parseDur(config.timing.follow_up_delay || '3d');\n  const maxFU = parseInt(config.timing.max_follow_ups || '1');\n  const followCount = parseInt(c.follow_up_count || '0');\n\n  // Parse timestamps\n  const greetedAt = c.greeted_at ? new Date(c.greeted_at) : null;\n  const reqAt = c.requested_at ? new Date(c.requested_at) : null;\n\n  let action = 'skip';\n  let template = '';\n  const reviewLink = config.review_link;\n  const bn = config.business_name;\n\n  if (status === 'new') {\n    action = 'send_greeting';\n    template = config.messages.greeting;\n  } else if (status === 'greeted' && greetedAt && (now - greetedAt) >= greetDelay) {\n    action = 'send_review_request';\n    template = config.messages.review_request;\n  } else if (status === 'greeted') {\n    action = 'wait';\n  } else if (status === 'review_requested' && reqAt) {\n    if (followCount < maxFU && (now - reqAt) >= followDelay) {\n      action = 'send_follow_up';\n      template = config.messages.follow_up;\n    } else if (followCount >= maxFU && (now - reqAt) >= followDelay) {\n      action = 'mark_no_response';\n    } else {\n      action = 'wait';\n    }\n  }\n\n  return {\n    json: {\n      ...c,\n      name,\n      phone: phone.trim(),\n      action,\n      review_link: reviewLink,\n      message_text: template\n        .replace(/{{name}}/g, name)\n        .replace(/{{business_name}}/g, bn)\n        .replace(/{{review_link}}/g, reviewLink),\n      config: config,\n    }\n  };\n});\n\nfunction parseDur(s) {\n  const m = String(s).match(/^(\\d+)([hdms])$/);\n  if (!m) return 3600000;\n  const v = parseInt(m[1]);\n  if (m[2] === 'd') return v * 86400000;\n  if (m[2] === 'h') return v * 3600000;\n  if (m[2] === 'm') return v * 60000;\n  if (m[2] === 's') return v * 1000;\n  return 3600000;\n}"
+      },
+      "notes": ""
+    },
+    {
+      "id": "dc7ddce1-ad0b-4fd4-b0db-0fbccf009fa2",
+      "name": "Action Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 2,
+      "position": [
+        300,
+        1280
+      ],
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{$json.action}}",
+        "rules": [
+          {
+            "value2": "send_greeting",
+            "output": 0
+          },
+          {
+            "value2": "send_review_request",
+            "output": 1
+          },
+          {
+            "value2": "send_follow_up",
+            "output": 2
+          },
+          {
+            "value2": "mark_no_response",
+            "output": 3
+          },
+          {
+            "value2": "skip",
+            "output": 4
+          },
+          {
+            "value2": "wait",
+            "output": 5
+          }
+        ],
+        "fallbackOutput": 4
+      },
+      "notes": ""
+    },
+    {
+      "id": "6839df75-f6ef-4442-9a2e-820fed1eba3f",
+      "name": "Send Greeting SMS",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        100,
+        1480
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "create",
+        "to": "={{$json.phone}}",
+        "from": "={{$json.config.twilio_from}}",
+        "body": "={{$json.message_text}}",
+        "whatsapp": {
+          "to": "={{$json.phone}}",
+          "from": "={{$json.config.twilio_from}}"
+        }
+      },
+      "notes": "Sends greeting message via SMS/WhatsApp",
+      "credentials": {
+        "twilioApi": "Twilio API"
+      }
+    },
+    {
+      "id": "931dc9cd-be47-4895-8009-f7e14101388a",
+      "name": "Update State (Greeted)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 1,
+      "position": [
+        100,
+        1660
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "sheetId": "={{$json.config.sheet_id}}",
+        "range": "={{$json.config.state_tab}}",
+        "columns": {
+          "mapped": {
+            "phone": "={{$json.phone}}",
+            "status": "greeted",
+            "greeted_at": "={{new Date().toISOString()}}",
+            "name": "={{$json.name}}"
+          }
+        },
+        "options": {
+          "key": [
+            "phone"
+          ]
+        }
+      },
+      "notes": "",
+      "credentials": {
+        "googleSheets": "Google Sheets Account"
+      }
+    },
+    {
+      "id": "c5912dcf-03dd-490d-8eec-e029ec4c631b",
+      "name": "Send Review Request",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        450,
+        1100
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "create",
+        "to": "={{$json.phone}}",
+        "from": "={{$json.config.twilio_from}}",
+        "body": "={{$json.message_text}}"
+      },
+      "notes": "",
+      "credentials": {
+        "twilioApi": "Twilio API"
+      }
+    },
+    {
+      "id": "30229913-ecc0-4ed2-a75b-bf170f08f434",
+      "name": "Update State (Requested)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 1,
+      "position": [
+        450,
+        1300
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "sheetId": "={{$json.config.sheet_id}}",
+        "range": "={{$json.config.state_tab}}",
+        "columns": {
+          "mapped": {
+            "phone": "={{$json.phone}}",
+            "status": "review_requested",
+            "requested_at": "={{new Date().toISOString()}}"
+          }
+        },
+        "options": {
+          "key": [
+            "phone"
+          ]
+        }
+      },
+      "notes": "",
+      "credentials": {
+        "googleSheets": "Google Sheets Account"
+      }
+    },
+    {
+      "id": "81156245-9967-42cd-8d70-63e1451fa45f",
+      "name": "Send Follow-up",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        800,
+        1100
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "create",
+        "to": "={{$json.phone}}",
+        "from": "={{$json.config.twilio_from}}",
+        "body": "={{$json.message_text}}"
+      },
+      "notes": "",
+      "credentials": {
+        "twilioApi": "Twilio API"
+      }
+    },
+    {
+      "id": "c411c612-dd61-4242-90f9-133b7a361f71",
+      "name": "Update State (Followed Up)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 1,
+      "position": [
+        800,
+        1300
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "sheetId": "={{$json.config.sheet_id}}",
+        "range": "={{$json.config.state_tab}}",
+        "columns": {
+          "mapped": {
+            "phone": "={{$json.phone}}",
+            "status": "followed_up",
+            "followed_up_at": "={{new Date().toISOString()}}",
+            "follow_up_count": "={{parseInt($json.follow_up_count || '0') + 1}}"
+          }
+        },
+        "options": {
+          "key": [
+            "phone"
+          ]
+        }
+      },
+      "notes": "",
+      "credentials": {
+        "googleSheets": "Google Sheets Account"
+      }
+    },
+    {
+      "id": "869d043a-49ba-471f-a524-90d059e6674b",
+      "name": "Update State (No Response)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 1,
+      "position": [
+        1150,
+        1100
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "sheetId": "={{$json.config.sheet_id}}",
+        "range": "={{$json.config.state_tab}}",
+        "columns": {
+          "mapped": {
+            "phone": "={{$json.phone}}",
+            "status": "no_response"
+          }
+        },
+        "options": {
+          "key": [
+            "phone"
+          ]
+        }
+      },
+      "notes": "",
+      "credentials": {
+        "googleSheets": "Google Sheets Account"
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Read Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Config": {
+      "main": [
+        [
+          {
+            "node": "Parse Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Config": {
+      "main": [
+        [
+          {
+            "node": "Get Clients",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Clients": {
+      "main": [
+        [
+          {
+            "node": "Merge Clients & State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get State": {
+      "main": [
+        [
+          {
+            "node": "Merge Clients & State",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Clients & State": {
+      "main": [
+        [
+          {
+            "node": "Route by Action",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Action": {
+      "main": [
+        [
+          {
+            "node": "Action Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Action Switch": {
+      "main": [
+        [
+          {
+            "node": "Send Greeting SMS",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Review Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Follow-up",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update State (No Response)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [],
+        []
+      ]
+    },
+    "Send Greeting SMS": {
+      "main": [
+        [
+          {
+            "node": "Update State (Greeted)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Review Request": {
+      "main": [
+        [
+          {
+            "node": "Update State (Requested)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Follow-up": {
+      "main": [
+        [
+          {
+            "node": "Update State (Followed Up)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "tags": [
+    "auto-google-review"
+  ]
+}

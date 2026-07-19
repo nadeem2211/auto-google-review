@@ -1,0 +1,26 @@
+# Auto Google Review — .gitignore
+
+# Config (contains secrets — keep out of git!)
+config.yaml
+config.yaml.bak
+
+# Credentials
+credentials/*.json
+credentials/*.yaml
+
+# n8n database (generated on first run)
+n8n-data/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~

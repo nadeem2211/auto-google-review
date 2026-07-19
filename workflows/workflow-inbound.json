@@ -1,0 +1,326 @@
+{
+  "name": "AGR - Inbound Reply Handler",
+  "nodes": [
+    {
+      "id": "bdc9f48b-2c6e-4635-8479-9e35d62d5ce9",
+      "name": "Twilio Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        250,
+        200
+      ],
+      "parameters": {
+        "path": "inbound-sms",
+        "options": {
+          "responseData": "allEntries",
+          "responseMode": "lastNode"
+        },
+        "httpMethod": "POST"
+      },
+      "notes": "Receives incoming SMS replies from Twilio"
+    },
+    {
+      "id": "3ffca85d-0ad1-4621-81dd-b5ce059c88f4",
+      "name": "Parse Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [
+        250,
+        400
+      ],
+      "parameters": {
+        "jsCode": "// Parse Twilio inbound webhook payload\nconst body = $input.first().json;\n// Twilio sends x-www-form-urlencoded data\nconst from = body.From || body.from;\nconst message = body.Body || body.body;\nconst msgLower = (message || '').trim().toLowerCase();\n\nreturn [{\n  json: {\n    phone: from,\n    message: message,\n    message_lower: msgLower,\n    received_at: new Date().toISOString(),\n  }\n}];"
+      },
+      "notes": ""
+    },
+    {
+      "id": "18a9ecb1-9335-40ec-be6f-30d487c19dc8",
+      "name": "Keyword Router",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 2,
+      "position": [
+        250,
+        600
+      ],
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{$json.message_lower}}",
+        "rules": [
+          {
+            "value2": "stop",
+            "output": 0
+          },
+          {
+            "value2": "no",
+            "output": 0
+          },
+          {
+            "value2": "unsubscribe",
+            "output": 0
+          },
+          {
+            "value2": "cancel",
+            "output": 0
+          },
+          {
+            "value2": "done",
+            "output": 1
+          },
+          {
+            "value2": "posted",
+            "output": 1
+          },
+          {
+            "value2": "submitted",
+            "output": 1
+          },
+          {
+            "value2": "yes",
+            "output": 2
+          },
+          {
+            "value2": "sure",
+            "output": 2
+          },
+          {
+            "value2": "ok",
+            "output": 2
+          },
+          {
+            "value2": "happy",
+            "output": 2
+          },
+          {
+            "value2": "good",
+            "output": 2
+          }
+        ],
+        "fallbackOutput": 3
+      },
+      "notes": ""
+    },
+    {
+      "id": "7ea1fe5e-9a7e-40fe-977d-0505069c46b1",
+      "name": "Mark Opted Out",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 1,
+      "position": [
+        100,
+        800
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "sheetId": "={{$json.sheet_id || $node['Parse Config']?.json?.sheet_id}}",
+        "range": "={{$json.state_tab || $node['Parse Config']?.json?.state_tab}}",
+        "columns": {
+          "mapped": {
+            "phone": "={{$json.phone}}",
+            "status": "opted_out",
+            "last_reply": "={{$json.message}}",
+            "opted_out_at": "={{new Date().toISOString()}}"
+          }
+        },
+        "options": {
+          "key": [
+            "phone"
+          ]
+        }
+      },
+      "notes": "",
+      "credentials": {
+        "googleSheets": "Google Sheets Account"
+      }
+    },
+    {
+      "id": "6fe6d793-eccc-452a-9e0d-d11bf57e58d0",
+      "name": "Mark Review Done",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 1,
+      "position": [
+        350,
+        800
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "sheetId": "={{$json.sheet_id || $node['Parse Config']?.json?.sheet_id}}",
+        "range": "={{$json.state_tab || $node['Parse Config']?.json?.state_tab}}",
+        "columns": {
+          "mapped": {
+            "phone": "={{$json.phone}}",
+            "status": "review_done",
+            "last_reply": "={{$json.message}}",
+            "review_done_at": "={{new Date().toISOString()}}"
+          }
+        },
+        "options": {
+          "key": [
+            "phone"
+          ]
+        }
+      },
+      "notes": "",
+      "credentials": {
+        "googleSheets": "Google Sheets Account"
+      }
+    },
+    {
+      "id": "16681fd8-0610-40a4-83c8-8e7540b559a3",
+      "name": "Send Review Request (Positive Reply)",
+      "type": "n8n-nodes-base.twilio",
+      "typeVersion": 1,
+      "position": [
+        600,
+        800
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "create",
+        "to": "={{$json.phone}}",
+        "from": "={{$json.config?.twilio_from || $node['Parse Config']?.json?.twilio_from}}",
+        "body": "=Great to hear you're happy! Could you spare 30 seconds to leave a Google review? It helps others find us. {{$node['Parse Config']?.json?.review_link}} Reply DONE once posted."
+      },
+      "notes": "",
+      "credentials": {
+        "twilioApi": "Twilio API"
+      }
+    },
+    {
+      "id": "9b5a0bd8-a415-4faa-9fe7-405305e2715c",
+      "name": "Update State (Requested via Reply)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 1,
+      "position": [
+        600,
+        980
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "sheetId": "={{$json.sheet_id || $node['Parse Config']?.json?.sheet_id}}",
+        "range": "={{$json.state_tab || $node['Parse Config']?.json?.state_tab}}",
+        "columns": {
+          "mapped": {
+            "phone": "={{$json.phone}}",
+            "status": "review_requested",
+            "requested_at": "={{new Date().toISOString()}}",
+            "last_reply": "={{$json.message}}"
+          }
+        },
+        "options": {
+          "key": [
+            "phone"
+          ]
+        }
+      },
+      "notes": "",
+      "credentials": {
+        "googleSheets": "Google Sheets Account"
+      }
+    },
+    {
+      "id": "0de1f737-46c9-4f95-902b-6f49dcf464ea",
+      "name": "Log Unrecognized Reply",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 1,
+      "position": [
+        850,
+        800
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "sheetId": "={{$json.sheet_id || $node['Parse Config']?.json?.sheet_id}}",
+        "range": "={{$json.state_tab || $node['Parse Config']?.json?.state_tab}}",
+        "columns": {
+          "mapped": {
+            "phone": "={{$json.phone}}",
+            "last_reply": "={{$json.message}}",
+            "last_reply_at": "={{new Date().toISOString()}}"
+          }
+        },
+        "options": {
+          "key": [
+            "phone"
+          ]
+        }
+      },
+      "notes": "",
+      "credentials": {
+        "googleSheets": "Google Sheets Account"
+      }
+    }
+  ],
+  "connections": {
+    "Twilio Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parse Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Reply": {
+      "main": [
+        [
+          {
+            "node": "Keyword Router",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keyword Router": {
+      "main": [
+        [
+          {
+            "node": "Mark Opted Out",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Review Done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Review Request (Positive Reply)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Unrecognized Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Review Request (Positive Reply)": {
+      "main": [
+        [
+          {
+            "node": "Update State (Requested via Reply)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "tags": [
+    "auto-google-review"
+  ]
+}

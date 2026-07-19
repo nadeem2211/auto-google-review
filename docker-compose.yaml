@@ -1,0 +1,60 @@
+# ═══════════════════════════════════════════════════════════════
+# Auto Google Review — Docker Compose
+# ═══════════════════════════════════════════════════════════════
+# Plug-and-play deployment. Adjust volumes and env vars as needed.
+#
+# Usage:
+#   docker compose up -d                    # Start
+#   docker compose logs -f                  # Watch logs
+#   docker compose down                     # Stop
+#   docker compose restart                  # Restart (e.g., after config change)
+# ═══════════════════════════════════════════════════════════════
+
+version: "3.8"
+
+services:
+  auto-google-review:
+    # ── Use pre-built image or build locally ──
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    image: nadeemanjum/auto-google-review:latest
+
+    restart: unless-stopped
+
+    ports:
+      - "5678:5678"    # n8n web UI (change left port if 5678 is in use)
+
+    volumes:
+      # ── Config (mount your config.yaml here) ──
+      - ./config.yaml:/etc/auto-google-review/config.yaml:ro
+
+      # ── n8n data (persists workflows, credentials, executions) ──
+      - n8n_data:/home/node/.n8n
+
+      # ── Optional: override workflow templates ──
+      # - ./workflows:/etc/auto-google-review/workflows:ro
+
+    environment:
+      # ── n8n Settings ──
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http                    # Change to https if behind SSL proxy
+      - WEBHOOK_URL=http://your-vm-ip:5678   # ⚠️ Replace with your actual URL
+      - N8N_METRICS=false
+      - N8N_SKIP_WEBHOOK_DEREGISTRATION=true
+
+      # ── Config overrides (optional, overrides config.yaml values) ──
+      # Prefix with AGR_. See docker/scripts/read-config.js for details.
+      # - AGR_BUSINESS_NAME=My Business
+      # - AGR_TWILIO_ACCOUNT_SID=AC...
+
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "http://localhost:5678/healthz"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  n8n_data:
+    driver: local
